@@ -915,6 +915,19 @@ async fn dispatch_inner(app: &tauri::AppHandle, cmd: &str, raw: Value) -> Result
         // keeps running on this desktop; the page asks who is still live
         // and paints that session as running again.
         "list_active_runs" => ser(Ok(app.state::<crate::AppState>().processes.active_runs())),
+        // 无窗口模式的正常关闭入口：先回包，稍后 app.exit 触发 RunEvent::Exit 清理子进程。
+        // 有窗口时不接受，避免网页误关桌面。
+        "app_quit" => {
+            if !crate::headless() {
+                return Err("app_quit is only available in headless mode".into());
+            }
+            let handle = app.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                handle.exit(0);
+            });
+            ser(Ok::<_, String>(()))
+        }
         "run_status" => {
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase")]

@@ -295,6 +295,14 @@ pub fn run() {
                     }
                 });
             }
+            // 无窗口模式（`--headless` 或 CCGUI_HEADLESS=1）：不建主窗口、菜单、宠物窗。
+            // 引擎、历史、Web 桥、中转都已在上面启动，界面走浏览器 / 中转。
+            // 没有窗口就没有 Destroyed 事件，子进程清理改由 RunEvent::Exit 负责；
+            // 正常关闭用 Web 命令 `app_quit`。
+            if headless() {
+                println!("[headless] running without a window");
+                return Ok(());
+            }
             // 窗口在 setup 末尾创建（tauri.conf.json 不再声明 windows），这样能按持久化
             // 设置决定装饰：Windows 可选仿 mac 自绘标题栏（decorations=false + shadow，
             // 保留 DWM 阴影与四边缩放），macOS 保持 Overlay + 系统原生红绿灯（与原配置
@@ -356,15 +364,7 @@ pub fn run() {
                 if let Some(pet) = window.app_handle().get_webview_window("pet-overlay") {
                     let _ = pet.destroy();
                 }
-                if let Some(state) = window.try_state::<AppState>() {
-                    state.processes.kill_all();
-                    state.dsh_host.kill_spawned();
-                    state.opencode_server.kill_spawned();
-                    plugin_caps::kill_all_tracked_children();
-                    tauri::async_runtime::block_on(terminal::kill_all(&state.terminals));
-                    computer_use::disarm_esc(&window.app_handle());
-                    cu_overlay::shutdown();
-                }
+                shutdown_children(window.app_handle());
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -640,12 +640,42 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                // 有窗口时 Destroyed 已清理过一次；再跑一次是空操作。
+                // 无窗口模式只有这里能清理子进程。
+                shutdown_children(app);
                 if let Some(metrics) = app.try_state::<metrics::MetricsState>() {
                     metrics.stop();
                 }
                 diagnostics::shutdown();
             }
         });
+}
+
+/// 无窗口模式：`--headless` 参数或 `CCGUI_HEADLESS=1`。启动时判定一次。
+pub(crate) fn headless() -> bool {
+    static HEADLESS: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        std::env::args().any(|arg| arg == "--headless")
+            || std::env::var("CCGUI_HEADLESS").is_ok_and(|v| v == "1")
+    });
+    *HEADLESS
+}
+
+/// Kill every child this app spawned (engine runs, DSH, opencode, plugin
+/// children, terminals). Runs on main-window Destroyed and again on
+/// RunEvent::Exit; each step is idempotent.
+fn shutdown_children(app: &tauri::AppHandle) {
+    if let Some(pet) = app.get_webview_window("pet-overlay") {
+        let _ = pet.destroy();
+    }
+    if let Some(state) = app.try_state::<AppState>() {
+        state.processes.kill_all();
+        state.dsh_host.kill_spawned();
+        state.opencode_server.kill_spawned();
+        plugin_caps::kill_all_tracked_children();
+        tauri::async_runtime::block_on(terminal::kill_all(&state.terminals));
+        computer_use::disarm_esc(app);
+        cu_overlay::shutdown();
+    }
 }
 /// Probe the user's login+interactive shell for its PATH and install it into
 /// this process. `-l` sources .zprofile (homebrew), `-i` sources .zshrc
