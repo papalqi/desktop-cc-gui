@@ -274,7 +274,8 @@ pub fn run() {
                 let handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
                     let settings = settings::read_settings().unwrap_or_default();
-                    if settings.web_access_auto_start == Some(true) {
+                    // Headless has no other UI: the bridge always comes up.
+                    if settings.web_access_auto_start == Some(true) || headless() {
                         match web::web_access_start(handle).await {
                             Ok(info) => println!("[web] autostart: {}", info.url),
                             Err(error) => eprintln!("[web] autostart failed: {error}"),
@@ -301,6 +302,7 @@ pub fn run() {
             // 正常关闭用 Web 命令 `app_quit`。
             if headless() {
                 println!("[headless] running without a window");
+                watch_parent_exit(app.handle().clone());
                 return Ok(());
             }
             // 窗口在 setup 末尾创建（tauri.conf.json 不再声明 windows），这样能按持久化
@@ -649,6 +651,39 @@ pub fn run() {
                 diagnostics::shutdown();
             }
         });
+}
+
+/// A host that runs us headless (PC Utility) passes its pid in
+/// `CCGUI_PARENT_PID`. When that process is gone — crash, kill, or a quit path
+/// that skipped its own cleanup — exit too, so the engine CLIs under us do not
+/// outlive the host. `app.exit` runs `RunEvent::Exit` → `shutdown_children`.
+fn watch_parent_exit(app: tauri::AppHandle) {
+    let Some(parent) = std::env::var("CCGUI_PARENT_PID")
+        .ok()
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .filter(|pid| *pid > 0)
+    else {
+        return;
+    };
+    println!("[headless] watching parent pid {parent}");
+    std::thread::spawn(move || {
+        use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+        let pid = Pid::from_u32(parent);
+        let mut sys = System::new();
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            sys.refresh_processes_specifics(
+                ProcessesToUpdate::Some(&[pid]),
+                true,
+                ProcessRefreshKind::nothing(),
+            );
+            if sys.process(pid).is_none() {
+                println!("[headless] parent {parent} exited; shutting down");
+                app.exit(0);
+                return;
+            }
+        }
+    });
 }
 
 /// 无窗口模式：`--headless` 参数或 `CCGUI_HEADLESS=1`。启动时判定一次。

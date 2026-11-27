@@ -241,6 +241,24 @@ pub fn web_device_approve(app: tauri::AppHandle, id: String) -> Result<bool, Str
     Ok(ok)
 }
 
+/// `CCGUI_WEB_PORT` / `CCGUI_WEB_TOKEN`, honoured only in headless mode so a
+/// stray environment variable cannot change a desktop instance's bridge.
+/// The token is not persisted: it belongs to the host that set it.
+fn headless_web_overrides() -> (Option<u16>, Option<String>) {
+    if !crate::headless() {
+        return (None, None);
+    }
+    let port = std::env::var("CCGUI_WEB_PORT")
+        .ok()
+        .and_then(|v| v.trim().parse::<u16>().ok())
+        .filter(|p| *p > 0);
+    let token = std::env::var("CCGUI_WEB_TOKEN")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| v.len() >= 16);
+    (port, token)
+}
+
 #[tauri::command]
 pub async fn web_access_start(app: tauri::AppHandle) -> Result<WebAccessInfo, String> {
     let state = app.state::<crate::AppState>();
@@ -261,7 +279,12 @@ async fn ensure_web_access_locked(app: tauri::AppHandle) -> Result<(WebAccessInf
     }
 
     let settings = crate::settings::get_app_settings().unwrap_or_default();
-    let token = if let Some(custom_token) = settings.web_access_token.as_ref().filter(|t| !t.trim().is_empty()).cloned() {
+    // A host that launches us headless (PC Utility) picks the port and token
+    // itself, so it can connect without reading or rewriting settings.json.
+    let (env_port, env_token) = headless_web_overrides();
+    let token = if let Some(env_token) = env_token {
+        env_token
+    } else if let Some(custom_token) = settings.web_access_token.as_ref().filter(|t| !t.trim().is_empty()).cloned() {
         custom_token
     } else {
         let generated = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
@@ -280,7 +303,7 @@ async fn ensure_web_access_locked(app: tauri::AppHandle) -> Result<(WebAccessInf
     let (stop_watch, _) = watch::channel(false);
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
 
-    let bind_port = settings.web_access_port.unwrap_or(0);
+    let bind_port = env_port.or(settings.web_access_port).unwrap_or(0);
     let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, bind_port))
         .await
         .map_err(|e| {
