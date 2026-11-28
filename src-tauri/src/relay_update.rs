@@ -447,6 +447,12 @@ async fn poll(app: &tauri::AppHandle, staged: &mut Option<(Release, PathBuf)>, r
 }
 
 pub fn start(app: tauri::AppHandle) {
+    // Headless instances are shipped and updated by their host (PC Utility);
+    // self-updating would reinstall the standalone desktop app.
+    if crate::headless() {
+        println!("[headless] relay self-update disabled (host-managed)");
+        return;
+    }
     #[cfg(windows)]
     tauri::async_runtime::spawn(async move {
         let mut staged = None;
